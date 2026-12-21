@@ -10,10 +10,22 @@ jobs:
       - run:
           name: Build LumiDuo for iPhone Duo
           command: |
+            set -eo pipefail
+            cd NASGallery
+            mkdir -p diagnostics
+            git rev-parse HEAD
+            xcodebuild -version
             command -v xcodegen || brew install xcodegen
-            bash build.sh
+            if bash build.sh 2>&1 | tee build.log; then
+              test -s artifacts/nas图库.ipa
+              cp artifacts/nas图库.ipa diagnostics/
+            else
+              rc=$?
+              grep -E 'error:|fatal error:|BUILD FAILED|No such file|not found' build.log | head -50 > diagnostics/build-errors.txt || true
+              exit "$rc"
+            fi
       - store_artifacts:
-          path: artifacts
+          path: NASGallery/diagnostics
           destination: LumiDuo
 
 workflows:

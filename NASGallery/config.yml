@@ -1,0 +1,22 @@
+version: 2.1
+
+jobs:
+  unsigned:
+    macos:
+      xcode: "27.2.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Build LumiDuo for iPhone Duo
+          command: |
+            command -v xcodegen || brew install xcodegen
+            bash build.sh
+      - store_artifacts:
+          path: artifacts
+          destination: LumiDuo
+
+workflows:
+  ios:
+    jobs:
+      - unsigned

@@ -9,10 +9,11 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: nas图库
-        CFBundleShortVersionString: '0.3.0'
-        CFBundleVersion: '3'
+        CFBundleShortVersionString: '0.7.0'
+        CFBundleVersion: '8'
         BGTaskSchedulerPermittedIdentifiers: [com.marcus.lumiduo.backup]
         UIBackgroundModes: [fetch]
+        NSPhotoLibraryAddUsageDescription: 将经过校验的原件恢复到照片图库。
         NSPhotoLibraryUsageDescription: 读取原图、实况和视频进行备份，仅在你确认后删除对应系统项目。
         NSLocalNetworkUsageDescription: 通过系统文件访问已选择的飞牛共享目录。
         UILaunchScreen: {}
@@ -25,5 +26,5 @@ targets:
         SWIFT_VERSION: '5.0'
         TARGETED_DEVICE_FAMILY: '1,2'
         GENERATE_INFOPLIST_FILE: NO
-        CURRENT_PROJECT_VERSION: 3
-        MARKETING_VERSION: '0.3.0'
+        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: '0.7.0'

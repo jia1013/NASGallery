@@ -177,6 +177,9 @@ struct Picture: View {
 
 struct Gallery: View {
   @Environment(\.scenePhase) private var phase
+  @State private var keyDraft = ""
+  @State private var confirmKey = false
+  @State private var pinned = ""
   @AppStorage("automatic") private var automatic = false
   @AppStorage("cell") private var cellular = false
   @AppStorage("lastBG") private var lastBG = ""
@@ -196,6 +199,8 @@ struct Gallery: View {
   @State private var items = [Entry]()
   @State private var immersive = false
   @State private var selected: Entry?
+  @State private var backlog = [String]()
+  @State private var retryPending = false
   @State private var picks = [PhotosPickerItem]()
   @State private var busy = false
   @State private var status = ""
@@ -216,6 +221,12 @@ struct Gallery: View {
         guard root == nil else { return }
         if let url = try? Target.resolve(), url.startAccessingSecurityScopedResource() {
           root = url
+          keyDraft = ""
+          pinned = Target.publicKey(url)?.base64EncodedString() ?? ""
+          if pinned.isEmpty {
+            automatic = false
+            Schedule.update()
+          }
           scoped = true
           if automatic { start(auto: true) } else { await reload() }
         } else if automatic {
@@ -227,6 +238,7 @@ struct Gallery: View {
   }
   var screens: some View {
     TabView(selection: $tab) {
+      FnGateway().tabItem { Label("飞牛", systemImage: "person.crop.circle") }.tag(2)
       GeometryReader { g in
         let wide = Layout.split(g.size.width)
         HStack(spacing: 0) {
@@ -263,7 +275,7 @@ struct Gallery: View {
                 Button(role: .destructive) {
                   deleting = true
                 } label: {
-                  Image(systemName: "trash").frame(width: 44, height: 44)
+                  Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
                 }.disabled(busy).accessibilityLabel("整理这张照片")
                 Button {
                   immersive = true
@@ -306,15 +318,17 @@ struct Gallery: View {
           } footer: {
             Text("先在系统「文件」中连接 SMB。请选择飞牛相册已索引的目录，避免误存到本机或 iCloud。")
           }
+          if let root { auditSettings(root) }
           preferences
           Section {
-            Button("选择照片和视频") { Task { await authorize() } }.disabled(root == nil || busy)
+            Button("选择照片和视频") { Task { await authorize() } }.disabled(
+              root == nil || busy || pinned.isEmpty)
             if !picks.isEmpty && !busy { Button("核对并备份 \(picks.count) 项") { confirm = true } }
             if busy && total > 0 { ProgressView(value: Double(done), total: Double(total)) }
             if !status.isEmpty { Text(status) }
             ForEach(failures.indices, id: \.self) { i in Text(failures[i]).font(.caption) }
           } footer: {
-            Text("备份原片、实况配对 MOV 和视频。不同内容重名时另存，不覆盖。首次核对请保持前台。")
+            Text("自动范围：非隐藏个人图库（含连拍）。保存原始资源，不含编辑历史。只有收到并核对 NAS 签名回执才计入本次双端通过。请保留手机原件。")
           }
         }.navigationTitle("备份")
       }.tabItem { Label("备份", systemImage: "icloud.and.arrow.up") }.tag(1)
@@ -346,7 +360,8 @@ struct Gallery: View {
         selected?.id.lastPathComponent ?? "整理", isPresented: $deleting, titleVisibility: .visible
       ) {
         Button("仅将这个文件移到 NAS 回收站", role: .destructive) { nasConfirm = true }
-        Button("核对并同时删除系统原片", role: .destructive) { Task { await review(linked: true) } }
+        Button("恢复已核验原件到系统相册") { Task { await recoverOriginal() } }
+        Button("联删 · 等待 NAS 独立核验", role: .destructive) {}.disabled(true)
       }
       .alert("只移动 NAS 当前文件？", isPresented: $nasConfirm) {
         Button("取消", role: .cancel) {}
@@ -379,6 +394,12 @@ struct Gallery: View {
           if scoped { root?.stopAccessingSecurityScopedResource() }
           scoped = url.startAccessingSecurityScopedResource()
           root = url
+          keyDraft = ""
+          pinned = Target.publicKey(url)?.base64EncodedString() ?? ""
+          if pinned.isEmpty {
+            automatic = false
+            Schedule.update()
+          }
           selected = nil
           items = []
           status = ""
@@ -478,6 +499,17 @@ struct Gallery: View {
         .accessibilityAction(named: Text("上一张")) { step(-1) }
     }
   }
+  @MainActor func recoverOriginal() async {
+    guard !busy, let root, let focus = selected else { return }
+    busy = true
+    tab = 1
+    status = "下载并校验原始资源…"
+    defer { busy = false }
+    do {
+      try await Sync.shared.restore(root, focus.stamp)
+      status = "系统已接收原件，请到照片中核对。"
+    } catch { status = "恢复未完成：" + error.localizedDescription }
+  }
   func step(_ offset: Int) {
     if let selected, let i = items.firstIndex(of: selected), items.indices.contains(i + offset) {
       self.selected = items[i + offset]
@@ -504,6 +536,39 @@ struct Gallery: View {
     picking = true
   }
 
+  func auditSettings(_ url: URL) -> some View {
+    Section {
+      if !pinned.isEmpty {
+        Label(
+          "已绑定 · " + String(pinned.prefix(7)) + "…" + String(pinned.suffix(6)),
+          systemImage: "checkmark.shield")
+      }
+      TextField("从飞牛「双端校验」复制公钥", text: $keyDraft).textInputAutocapitalization(.never)
+        .autocorrectionDisabled().disabled(busy)
+      Button(pinned.isEmpty ? "绑定 NAS 公钥" : "更换公钥") { confirmKey = true }.disabled(
+        busy || keyDraft.isEmpty)
+    } header: {
+      Text("双端校验 · SHA-256")
+    } footer: {
+      Text("请在飞牛和这里选择同一个备份根目录。核对公钥后再绑定；绑定会关闭自动备份。回执通过 NASGallery-Verify 子目录传递。")
+    }
+    .alert("确认与飞牛页面的完整公钥一致？", isPresented: $confirmKey) {
+      Button("取消", role: .cancel) {}
+      Button("确认绑定") {
+        guard !busy, root == url else { return }
+        do {
+          try Target.bind(keyDraft, url)
+          pinned = Target.publicKey(url)?.base64EncodedString() ?? ""
+          keyDraft = ""
+          automatic = false
+          Schedule.update()
+          status = "已绑定，请手动备份一项验证"
+        } catch { status = error.localizedDescription }
+      }
+    } message: {
+      Text(keyDraft)
+    }
+  }
   @ViewBuilder var preferences: some View {
     Section {
       Toggle(
@@ -519,9 +584,24 @@ struct Gallery: View {
               Schedule.update()
             }
           })
-      ).disabled(root == nil || (busy && !automatic))
+      ).disabled(root == nil || pinned.isEmpty || (busy && !automatic))
       Toggle("允许蜂窝网络备份", isOn: $cellular)
       if busy && running != nil { Button("停止本次备份") { running?.cancel() } }
+      Button("查看待核对清单") {
+        Task {
+          guard let root else { return }
+          do {
+            backlog = try await Sync.shared.pendingIDs(root)
+            retryPending = true
+          } catch { status = error.localizedDescription }
+        }
+      }.disabled(busy || root == nil || !picks.isEmpty)
+        .alert("待核对 \(backlog.count) 项", isPresented: $retryPending) {
+          Button("关闭", role: .cancel) {}
+          if !backlog.isEmpty { Button("重试可见原件") { start(auto: false, retry: backlog) } }
+        } message: {
+          Text("仅反映已登记任务，不代表全库已备份。重试会重新读取对应照片和视频，并写入当前备份目录。")
+        }
       if automatic { Button("立即核对") { start(auto: true) }.disabled(busy) }
       if !lastBG.isEmpty { Text("上次后台：" + lastBG).font(.footnote) }
       if !scheduleError.isEmpty { Text(scheduleError).font(.footnote) }
@@ -535,7 +615,7 @@ struct Gallery: View {
         Task { await review(linked: false) }
       } label: {
         Label("一键清理手机空间", systemImage: "iphone.gen3")
-      }.disabled(busy || root == nil)
+      }.disabled(true)
       Button("清除本机缩略图与日期缓存") {
         Task {
           await Library.shared.clear()
@@ -543,7 +623,7 @@ struct Gallery: View {
         }
       }
     } footer: {
-      Text("先校验再确认，每次最多 50 项。仅核验有完整备份记录的本机原片，跳过收藏、隐藏、编辑和无法确认的项目。")
+      Text("本版暂不开放手机清理与联删。待 NAS 和手机真机恢复验证后再开启。")
     }
   }
   var reviewSheet: some View {
@@ -599,10 +679,10 @@ struct Gallery: View {
     Schedule.update()
     start(auto: true)
   }
-  @MainActor func start(auto: Bool) {
+  @MainActor func start(auto: Bool, retry: [String]? = nil) {
     guard !busy, let root, !reviewing else { return }
-    let ids = picks.compactMap(\.itemIdentifier)
-    if !auto && (ids.isEmpty || ids.count != picks.count) {
+    let ids = retry ?? picks.compactMap(\.itemIdentifier)
+    if !auto && retry == nil && (ids.isEmpty || ids.count != picks.count) {
       status = "部分照片没有读取权限"
       return
     }
@@ -626,7 +706,7 @@ struct Gallery: View {
         failures = report.errors
         if !auto { picks = [] }
         if report.added > 0 || items.isEmpty { await reload() }
-      } catch is CancellationError { status = "已停止，已完成的记录保留" } catch {
+      } catch is CancellationError { status = "已停止，未完成任务留待复核" } catch {
         status = error.localizedDescription
       }
     }

@@ -41,7 +41,9 @@ final class Inventory {
     for case let u as URL in list {
       try check()
       try Task.checkCancellation()
-      if u.lastPathComponent == "nas图库回收站" || u.lastPathComponent == "#recycle" {
+      if u.lastPathComponent == "NASGallery-Verify" || u.lastPathComponent == "nas图库回收站"
+        || u.lastPathComponent == "#recycle"
+      {
         list.skipDescendants()
         continue
       }

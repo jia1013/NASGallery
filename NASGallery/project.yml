@@ -1,0 +1,29 @@
+name: LumiDuo
+targets:
+  LumiDuo:
+    type: application
+    platform: iOS
+    deploymentTarget: '18.0'
+    sources: [App, Core]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: nas图库
+        CFBundleShortVersionString: '0.3.0'
+        CFBundleVersion: '3'
+        BGTaskSchedulerPermittedIdentifiers: [com.marcus.lumiduo.backup]
+        UIBackgroundModes: [fetch]
+        NSPhotoLibraryUsageDescription: 读取原图、实况和视频进行备份，仅在你确认后删除对应系统项目。
+        NSLocalNetworkUsageDescription: 通过系统文件访问已选择的飞牛共享目录。
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcus.lumiduo
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        GENERATE_INFOPLIST_FILE: NO
+        CURRENT_PROJECT_VERSION: 3
+        MARKETING_VERSION: '0.3.0'

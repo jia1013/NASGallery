@@ -29,7 +29,7 @@ enum GalleryFault: String, LocalizedError {
   var errorDescription: String? { rawValue }
 }
 enum NativeAPI {
-  enum Request: String { case list, small, large, original, digest, info }
+  enum Request: String { case list, small, large, original, digest, info, audit }
   static func same(_ base: URL, _ url: URL) -> Bool {
     func port(_ u: URL) -> Int { u.port ?? (u.scheme == "https" ? 443 : 80) }
     return url.user == nil && url.password == nil && base.scheme == url.scheme
@@ -42,6 +42,7 @@ enum NativeAPI {
       }
   }
   static func route(_ op: Request, _ path: String, _ offset: Int = 0) throws -> String {
+    if op == .audit { guard path.isEmpty && offset == 0 else {throw GalleryFault.unsafe}; return "/app/nasgallery/audit" }
     guard offset >= 0, valid(path) || (path.isEmpty && op == .list) else {
       throw GalleryFault.unsafe
     }
@@ -49,6 +50,7 @@ enum NativeAPI {
     u.path = "/app/nasgallery/" + (op == .list ? "list" : "photo")
     var q = [URLQueryItem(name: "p", value: path)]
     switch op {
+    case .audit: throw GalleryFault.unsafe
     case .list: q.append(.init(name: "start", value: String(offset)))
     case .large, .small: q.append(.init(name: "preview", value: op.rawValue))
     case .original: q.append(.init(name: "download", value: "1"))
@@ -80,7 +82,7 @@ enum NativeAPI {
   // Runs in WebKit's isolated content world. No access to cookies, login fields or page JS.
   static let fetchScript = #"""
     const u=new URL(path,location.origin);
-    if(u.origin!==location.origin||!['/app/nasgallery/list','/app/nasgallery/photo'].includes(u.pathname))return 'unsafe';
+    if(u.origin!==location.origin||!['/app/nasgallery/list','/app/nasgallery/photo','/app/nasgallery/audit'].includes(u.pathname))return 'unsafe';
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
     try {
     const headers=offset>=0?{Range:`bytes=${offset}-${offset+size-1}`} : {};

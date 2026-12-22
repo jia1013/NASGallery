@@ -67,7 +67,7 @@ import WebKit
     next = nil
     rows = []
     folder = ""
-    memory.removeAllObjects()
+    clearPreviews()
     try? FileManager.default.removeItem(at: scratch)
     scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   }
@@ -141,7 +141,7 @@ import WebKit
       if offset == 0 {
         rows = page.rows
         selected = nil
-        memory.removeAllObjects()
+        clearPreviews()
       } else {
         let known = Set(rows.map(\.id))
         rows.append(contentsOf: page.rows.filter { !known.contains($0.id) })
@@ -169,7 +169,7 @@ import WebKit
     let args: [String: Any] = [
       "path": (try NativeAPI.route(kind, path, start)) + (version.map { "&version=" + $0 } ?? ""),
       "offset": offset, "size": size, "total": total,
-      "want": kind == .list || kind == .digest || kind == .info ? "application/json" : "image/jpeg",
+      "want": kind == .list || kind == .digest || kind == .info || kind == .audit ? "application/json" : "image/jpeg",
     ]
     let response: String = try await withCheckedThrowingContinuation { c in
       view.callAsyncJavaScript(NativeAPI.fetchScript, arguments: args, in: nil, in: .defaultClient)
@@ -208,11 +208,28 @@ import WebKit
     }
     return bytes
   }
-  func image(_ entry:RemoteItem,large:Bool)async throws->UIImage{
-    let epoch = generation
-    let bytes=try await data(large ? .large:.small,entry.path)
-    guard epoch == generation else { throw GalleryFault.login }
-    guard let image=UIImage(data:bytes) else {throw GalleryFault.media}
+  @Published private(set) var previewEpoch = UUID()
+  func clearPreviews() {
+    previewEpoch = UUID()
+    memory.removeAllObjects()
+  }
+  private func previewKey(_ entry: RemoteItem, _ large: Bool) -> NSString {
+    (generation.uuidString + (large ? ":L:" : ":S:") + entry.path) as NSString
+  }
+  func cachedPreview(_ entry: RemoteItem) -> UIImage? {
+    guard connected, rows.contains(entry) else { return nil }
+    return memory.object(forKey: previewKey(entry, true)) ?? memory.object(forKey: previewKey(entry, false))
+  }
+  func image(_ entry: RemoteItem, large: Bool) async throws -> UIImage {
+    let epoch = previewEpoch, gen = generation
+    let key = previewKey(entry, large)
+    guard connected else { throw GalleryFault.login }
+    let bytes = try await data(large ? .large : .small, entry.path)
+    try Task.checkCancellation()
+    guard epoch == previewEpoch, gen == generation, connected else { throw CancellationError() }
+    guard let image = UIImage(data: bytes) else { throw GalleryFault.media }
+    let pixels = image.size.width * image.size.height * image.scale * image.scale
+    memory.setObject(image, forKey: key, cost: Int(pixels) * 4)
     return image
   }
   struct Fingerprint: Decodable {

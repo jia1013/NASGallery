@@ -20,19 +20,21 @@ struct NativeViewer: View {
   @State private var mode=DisplayMode()
   private var hidden:Bool {full && mode.hidden}
   @State private var stream:GalleryStream?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @GestureState private var dragX: CGFloat = 0
   @State private var scale: CGFloat = 1
   @State private var progress = 0.0
   var body: some View {
     ZStack {
       Color.black
       VStack(spacing: 0) {
-        if !hidden { header }
+        if !hidden { header.padding(.horizontal, 6).galleryGlass().padding(.horizontal, 10).padding(.vertical, 5) }
         GeometryReader { g in
           ZStack {
             Color.black
             if let player {
               VideoPlayer(player: player).onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime,object:player.currentItem)){_ in stop()}
-            } else if let photo {
+            } else if let photo = photo ?? (loading ? session.cachedPreview(item) : nil) {
               Image(uiImage: photo).resizable().aspectRatio(contentMode:full && mode.fill ? .fill:.fit).scaleEffect(scale).frame(
                 width: g.size.width, height: g.size.height
               ).clipped()
@@ -51,16 +53,23 @@ struct NativeViewer: View {
             .onTapGesture(count: 2) { if player == nil { scale = scale > 1 ? 1 : 2 } }
             .onTapGesture { if player == nil { if full { mode.tap() } else { expand() } } }
             .simultaneousGesture(
-              DragGesture(minimumDistance: 30).onEnded { v in
-                if player == nil && action == nil && !held {
-                  let t = v.translation
-                  if abs(t.width) > abs(t.height) {
-                    step(t.width < 0 ? 1 : -1)
-                  } else if full && t.height > 60 {
-                    expand()
+              DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .updating($dragX) { value, amount, _ in
+                  let t = value.translation
+                  guard full, player == nil, !held, action == nil, scale == 1, !reduceMotion,
+                    t.width > abs(t.height) * 1.15 else { return }
+                  amount = t.width
+                }
+                .onEnded { value in
+                  guard player == nil, action == nil, !held, scale == 1 else { return }
+                  let t = value.translation
+                  switch PhotoSwipe.end(t.width, t.height, value.predictedEndTranslation.width, full: full) {
+                  case .close: expand()
+                  case .next: step(1)
+                  case .previous: step(-1)
+                  case .stay: break
                   }
                 }
-              }
             )
             .onLongPressGesture(
               minimumDuration: 0.30, maximumDistance: 18,
@@ -79,17 +88,24 @@ struct NativeViewer: View {
         }
         if !label.isEmpty { Text(label).font(.caption).lineLimit(3).padding(.horizontal) }
         if action != nil { ProgressView(value: progress).padding(8) }
-        if !hidden { controls }
+        if !hidden { controls.padding(.horizontal, 6).galleryGlass().frame(maxWidth: 440).padding(.horizontal, 10).padding(.vertical, 5) }
       }
-    }.ignoresSafeArea(.container,edges:hidden && player==nil && action==nil ? .all:[])
+    }.offset(x: dragX)
+    .animation(reduceMotion || dragX > 0 ? nil : .smooth(duration: 0.23), value: dragX)
+    .ignoresSafeArea(.container,edges:hidden && player==nil && action==nil ? .all:[])
     .persistentSystemOverlays(hidden ? .hidden:.automatic)
     .accessibilityAction(.escape){if full {expand()}else{session.selected=nil}}
+    .environment(\.colorScheme, .dark)
     .foregroundStyle(.white).tint(.white)
       .task(id: item) {
         defer { loading = false }
         if !item.video {
           photo=nil
-          do {photo=try await session.image(item,large:true)}catch{if !Task.isCancelled {label="大图加载失败，可下载原件。";mode.hidden=false}}
+          do {
+            photo = try await session.image(item, large: true)
+          } catch {
+            if !Task.isCancelled { photo = nil; label = "预览加载失败，请检查连接或权限。"; mode.hidden = false }
+          }
 
         }
       }

@@ -1,18 +1,19 @@
 import SwiftUI
 
 struct FnGateway: View {
-  @StateObject private var session = NativeSession()
+  @ObservedObject var session: NativeSession
   @AppStorage("gallery.trusted.origin") private var remote = ""
   @AppStorage("gallery.trusted.homeLAN") private var lan = ""
   @State private var local = true
   @State private var input = ""
   @State private var confirm = false
   @State private var expanded = false
+  @State private var returnToGrid = false
   @State private var settings = false
   @AppStorage("nas.dual.preview") private var sidePreview=false
   var body: some View {
     ZStack {
-      if let web = session.web {
+      if !session.connected, let web = session.web {
         OfficialLogin(view: web).id(ObjectIdentifier(web)).opacity(session.login ? 1 : 0)
           .allowsHitTesting(session.login).accessibilityHidden(!session.login)
           .safeAreaInset(edge: .top) { if session.login { loginBar } }
@@ -31,6 +32,7 @@ struct FnGateway: View {
     .onChange(of: session.connected) { _, v in
       if !v {
         expanded = false
+        returnToGrid = false
         settings = false
       }
     }
@@ -43,14 +45,14 @@ struct FnGateway: View {
             Button("忘记此设备登录", role: .destructive) { session.disconnect(true) }
           }
           Toggle("展开时先分栏预览",isOn:$sidePreview)
-          Text("账号模式仅浏览和下载，备份仍使用 SMB。")
+          NavigationLink("账号备份 · 手动选择原件") { AccountBackup(session: session) }
           ImportLiveSection()
         }.navigationTitle("图库设置").toolbar { Button("完成") { settings = false } }
       }
     }
-    .fullScreenCover(isPresented: $expanded,onDismiss:{if !sidePreview{session.selected=nil}}) {
+    .fullScreenCover(isPresented: $expanded,onDismiss:{if returnToGrid || !sidePreview {session.selected=nil}; returnToGrid=false}) {
       if session.connected, let current = session.selected {
-        NativeViewer(session: session, item: current, full: true, expand: { if !sidePreview {session.selected=nil}; expanded = false }).id(
+        NativeViewer(session: session, item: current, full: true, expand: { expanded = false }).id(
           current.id
         ).background(Color.black.ignoresSafeArea()).statusBarHidden(true)
       }
@@ -77,7 +79,7 @@ struct FnGateway: View {
           Text("首次请在应用内的飞牛官方页面登录。登录后点「进入图库」。仅支持授权给 nas图库 的目录，不自动切换服务器。")
         }
         ImportLiveSection()
-        Section { Text("飞牛图库只读浏览。SMB 备份和双端校验仍在「备份」中独立配置。") }
+        Section { Text("登录后，点云朵「备份」可直接选原件上传，无需连接 SMB。") }
       }.navigationTitle("nas图库")
     }.alert("确认连接这台飞牛？", isPresented: $confirm) {
       Button("取消", role: .cancel) {}
@@ -110,17 +112,17 @@ struct FnGateway: View {
     GeometryReader { geo in
       let wide = sidePreview && Layout.split(geo.size.width)
       HStack(spacing: 0) {
-        if wide || session.selected == nil || expanded {
-          browser.frame(width: wide && session.selected != nil ? geo.size.width * 0.41 : nil)
+        if wide || session.selected == nil || expanded || returnToGrid {
+          browser(wide: wide).frame(width: wide && session.selected != nil ? geo.size.width * 0.41 : nil)
         }
-        if !expanded, let item = session.selected {
-          NativeViewer(session: session, item: item, full: false, expand: { expanded = true }).id(
+        if !expanded, !returnToGrid, let item = session.selected {
+          NativeViewer(session: session, item: item, full: false, expand: { returnToGrid = !wide; expanded = true }).id(
             item.id)
         }
       }
     }
   }
-  var browser: some View {
+  func browser(wide: Bool) -> some View {
     NavigationStack {
       ScrollViewReader { proxy in
         ScrollView {
@@ -142,7 +144,7 @@ struct FnGateway: View {
                     Task { await session.load(item.path, 0) }
                   } else {
                     session.selected = item
-                    if !sidePreview {expanded=true}
+                    if !wide { returnToGrid = true; expanded = true }
                   }
                 } label: {
                   NativeTile(session: session, item: item).aspectRatio(1, contentMode: .fit)
@@ -219,7 +221,8 @@ struct NativeTile: View {
           ).foregroundStyle(.white).padding(4)
         }
       }
-    }.task(id: item) {
+    }.task(id: session.previewEpoch.uuidString + item.path) {
+      failed = false; photo = nil
       guard !item.folder && !item.video else { return }
       do { photo = try await session.image(item, large: false) } catch {
         if !Task.isCancelled { failed = true }

@@ -54,6 +54,10 @@ actor Library {
   let disk = LocalCache(URL.cachesDirectory.appendingPathComponent("nas.thumbs"))
   var writes = 0
   func clear() { disk.trim(0) }
+  func cachedTile(_ item: Entry) -> UIImage? {
+    guard let bytes = disk.get(item.key + ".jpg") else { return nil }
+    return UIImage(data: bytes)
+  }
   func scan(_ root: URL) async throws -> [Entry] {
     let files = try Inventory(root)
     var result = [Entry]()
@@ -166,6 +170,7 @@ struct Picture: View {
     }.task(id: item) {
       photo = nil
       failed = false
+      if full, !item.video, let tile = await Library.shared.cachedTile(item), !Task.isCancelled { photo = tile }
       let loaded = await Library.shared.render(item, full ? 2600 : 360)
       if !Task.isCancelled {
         photo = loaded
@@ -176,6 +181,7 @@ struct Picture: View {
 }
 
 struct Gallery: View {
+  @StateObject private var session = NativeSession()
   @Environment(\.scenePhase) private var phase
   @State private var keyDraft = ""
   @State private var confirmKey = false
@@ -217,6 +223,12 @@ struct Gallery: View {
   }
   var contentTabs: some View {
     actions
+      .background {
+        if session.connected, let web = session.web {
+          OfficialLogin(view: web).id(ObjectIdentifier(web))
+            .frame(width: 1, height: 1).opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
       .task {
         guard root == nil else { return }
         if let url = try? Target.resolve(), url.startAccessingSecurityScopedResource() {
@@ -238,7 +250,7 @@ struct Gallery: View {
   }
   var screens: some View {
     TabView(selection: $tab) {
-      FnGateway().tabItem { Label("图库", systemImage: "photo.stack") }.tag(2)
+      FnGateway(session: session).tabItem { Label("图库", systemImage: "photo.stack") }.tag(2)
       GeometryReader { g in
         let wide = Layout.split(g.size.width)
         HStack(spacing: 0) {
@@ -306,7 +318,55 @@ struct Gallery: View {
         }
       }.tabItem { Label("文件夹", systemImage: "folder") }.tag(0)
       NavigationStack {
-        Form {
+        backupHome
+      }.tabItem { Label("备份", systemImage: "icloud.and.arrow.up") }.tag(1)
+    }
+  }
+  private var accountLabel: some View {
+    HStack(spacing: 14) {
+      Image(systemName: "icloud.and.arrow.up.fill").font(.title2)
+        .foregroundStyle(.teal).frame(width: 54, height: 54).galleryGlass()
+      VStack(alignment: .leading, spacing: 5) {
+        Text("飞牛账号备份").font(.headline).foregroundStyle(.primary)
+        Text(session.connected ? session.server : "登录飞牛账号")
+          .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+        Text(session.connected ? "选择照片和视频" : "前往图库登录").font(.callout.weight(.medium)).foregroundStyle(.tint)
+      }
+      Spacer(minLength: 0)
+    }.padding(.vertical, 8).contentShape(Rectangle())
+  }
+  private var backupHome: some View {
+    Form {
+      Section {
+        if session.connected {
+          NavigationLink { AccountBackup(session: session) } label: { accountLabel }
+        } else {
+          Button { tab = 2 } label: { accountLabel }.buttonStyle(.plain)
+        }
+      } footer: {
+        Text("前台手动上传原件到 NASGallery-Uploads，无需 SMB。")
+      }
+      Section {
+        NavigationLink { smbForm } label: {
+          Label("SMB 共享文件夹", systemImage: "externaldrive.connected.to.line.below")
+          Spacer()
+          Text(automatic ? "自动备份中" : "可选").font(.footnote).foregroundStyle(.secondary)
+        }
+        if automatic {
+          Text("先在 SMB 设置关闭自动备份，再使用账号上传。").font(.footnote).foregroundStyle(.orange)
+        }
+        if busy { ProgressView(value: Double(done), total: Double(max(1,total))) }
+        if !status.isEmpty { Text("SMB · " + status).font(.caption) }
+      } header: { Text("其他备份方式") }
+      Section {
+        Toggle("允许蜂窝网络备份", isOn: $cellular)
+      } footer: { Text("默认仅在非计费 Wi-Fi 下备份。iCloud 原件下载由系统控制。") }
+      storageControls
+      Section { Text("nas图库 · 0.11.0 (12)").font(.caption).foregroundStyle(.secondary) }
+    }.navigationTitle("备份")
+  }
+  private var smbForm: some View {
+    Form {
           Section {
             Label(root?.lastPathComponent ?? "未连接", systemImage: "externaldrive")
             if let root {
@@ -314,7 +374,7 @@ struct Gallery: View {
             }
             Button("选择飞牛共享文件夹") { importing = true }.disabled(busy)
           } header: {
-            Text("备份到")
+            Text("SMB 备份到")
           } footer: {
             Text("先在系统「文件」中连接 SMB。请选择飞牛相册已索引的目录，避免误存到本机或 iCloud。")
           }
@@ -330,14 +390,12 @@ struct Gallery: View {
           } footer: {
             Text("自动范围：非隐藏个人图库（含连拍）。保存原始资源，不含编辑历史。只有收到并核对 NAS 签名回执才计入本次双端通过。请保留手机原件。")
           }
-        }.navigationTitle("备份")
-      }.tabItem { Label("备份", systemImage: "icloud.and.arrow.up") }.tag(1)
-    }
+    }.navigationTitle("SMB 备份").navigationBarTitleDisplayMode(.inline)
   }
   var lifecycle: some View {
     screens
       .task(id: phase) {
-        if phase == .background { Schedule.update() }
+        if phase == .background { session.clearPreviews(); Schedule.update() }
         guard phase == .active else { return }
         while !Task.isCancelled {
           try? await Task.sleep(for: .seconds(60))
@@ -484,10 +542,11 @@ struct Gallery: View {
         .gesture(
           DragGesture(minimumDistance: 25).onEnded { v in
             let t = v.translation
-            if abs(t.width) > abs(t.height) {
-              step(t.width < 0 ? 1 : -1)
-            } else if expanded && t.height > 65 {
-              immersive = false
+            switch PhotoSwipe.end(t.width, t.height, v.predictedEndTranslation.width, full: expanded) {
+            case .next: step(1)
+            case .previous: step(-1)
+            case .close: immersive = false
+            case .stay: break
             }
           }
         )
@@ -585,7 +644,6 @@ struct Gallery: View {
             }
           })
       ).disabled(root == nil || pinned.isEmpty || (busy && !automatic))
-      Toggle("允许蜂窝网络备份", isOn: $cellular)
       if busy && running != nil { Button("停止本次备份") { running?.cancel() } }
       Button("查看待核对清单") {
         Task {
@@ -610,6 +668,8 @@ struct Gallery: View {
     } footer: {
       Text("默认仅非计费 Wi-Fi。前台定期检查，后台由 iOS 调度。浏览、系统文件提供器和 iCloud 正在传输的流量不受此开关完全控制。")
     }
+    }
+  @ViewBuilder private var storageControls: some View {
     Section {
       Button {
         Task { await review(linked: false) }
@@ -618,6 +678,7 @@ struct Gallery: View {
       }.disabled(true)
       Button("清除本机缩略图与日期缓存") {
         Task {
+          session.clearPreviews()
           await Library.shared.clear()
           status = "缓存已清理"
         }

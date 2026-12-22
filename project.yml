@@ -1,0 +1,36 @@
+name: LumiDuo
+targets:
+  LumiDuo:
+    type: application
+    platform: iOS
+    deploymentTarget: '18.0'
+    sources: [App, Core]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: nas图库
+        CFBundleShortVersionString: '0.10.0'
+        CFBundleVersion: '11'
+        BGTaskSchedulerPermittedIdentifiers: [com.marcus.lumiduo.backup]
+        UIBackgroundModes: [fetch]
+        NSPhotoLibraryAddUsageDescription: 将经过校验的原件恢复到照片图库。
+        NSPhotoLibraryUsageDescription: 读取原图、实况和视频进行备份，仅在你确认后删除对应系统项目。
+        NSLocalNetworkUsageDescription: 在受信网络中连接飞牛图库和已选择的共享目录。
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            "192.168.0.0/16": {NSExceptionAllowsInsecureHTTPLoads: true}
+            "100.64.0.0/10": {NSExceptionAllowsInsecureHTTPLoads: true}
+            "10.0.0.0/8": {NSExceptionAllowsInsecureHTTPLoads: true}
+            "172.16.0.0/12": {NSExceptionAllowsInsecureHTTPLoads: true}
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationPortraitUpsideDown]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marcus.lumiduo
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        GENERATE_INFOPLIST_FILE: NO
+        CURRENT_PROJECT_VERSION: 11
+        MARKETING_VERSION: '0.10.0'

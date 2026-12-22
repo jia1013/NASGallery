@@ -11,14 +11,15 @@ struct NativeViewer: View {
   @State private var photo: UIImage?
   @State private var player: AVPlayer?
   @State private var files = [URL]()
-  @State private var movie: URL?
   @State private var action: Task<Void, Never>?
   @State private var label = ""
   @State private var loading = true
   @State private var exporting = false
   @State private var restore = false
   @State private var held = false
-  @State private var hidden = false
+  @State private var mode=DisplayMode()
+  private var hidden:Bool {full && mode.hidden}
+  @State private var stream:GalleryStream?
   @State private var scale: CGFloat = 1
   @State private var progress = 0.0
   var body: some View {
@@ -30,9 +31,9 @@ struct NativeViewer: View {
           ZStack {
             Color.black
             if let player {
-              VideoPlayer(player: player)
+              VideoPlayer(player: player).onReceive(NotificationCenter.default.publisher(for:.AVPlayerItemDidPlayToEndTime,object:player.currentItem)){_ in stop()}
             } else if let photo {
-              Image(uiImage: photo).resizable().scaledToFit().scaleEffect(scale).frame(
+              Image(uiImage: photo).resizable().aspectRatio(contentMode:full && mode.fill ? .fill:.fit).scaleEffect(scale).frame(
                 width: g.size.width, height: g.size.height
               ).clipped()
             } else if loading {
@@ -41,14 +42,14 @@ struct NativeViewer: View {
               Button {
                 play()
               } label: {
-                Label("下载校验后播放", systemImage: "play.circle.fill")
+                Label("播放视频", systemImage: "play.circle.fill")
               }.disabled(action != nil)
             } else {
               Image(systemName: "photo")
             }
           }.frame(width: g.size.width, height: g.size.height).contentShape(Rectangle())
             .onTapGesture(count: 2) { if player == nil { scale = scale > 1 ? 1 : 2 } }
-            .onTapGesture { if player == nil { if full { hidden.toggle() } else { expand() } } }
+            .onTapGesture { if player == nil { if full { mode.tap() } else { expand() } } }
             .simultaneousGesture(
               DragGesture(minimumDistance: 30).onEnded { v in
                 if player == nil && action == nil && !held {
@@ -80,19 +81,23 @@ struct NativeViewer: View {
         if action != nil { ProgressView(value: progress).padding(8) }
         if !hidden { controls }
       }
-    }.foregroundStyle(.white).tint(.white)
+    }.ignoresSafeArea(.container,edges:hidden && player==nil && action==nil ? .all:[])
+    .persistentSystemOverlays(hidden ? .hidden:.automatic)
+    .accessibilityAction(.escape){if full {expand()}else{session.selected=nil}}
+    .foregroundStyle(.white).tint(.white)
       .task(id: item) {
         defer { loading = false }
         if !item.video {
-          do { photo = try await session.image(item, large: true) } catch { label = "无法预览，可下载原件。" }
+          photo=nil
+          do {photo=try await session.image(item,large:true)}catch{if !Task.isCancelled {label="大图加载失败，可下载原件。";mode.hidden=false}}
+
         }
       }
       .onDisappear {
         stop()
-        for u in files + [movie].compactMap({ $0 }) {
+        for u in files {
           try? FileManager.default.removeItem(at: u.deletingLastPathComponent())
         }
-        movie = nil
         files = []
       }
       .sheet(isPresented: $exporting) { OriginalShare(urls: files) }
@@ -113,6 +118,9 @@ struct NativeViewer: View {
       Spacer()
       Text(item.name).font(.caption).lineLimit(1).truncationMode(.middle)
       Spacer()
+      if full && !item.video {
+        Button(mode.fill ? "完整":"铺满"){mode.fill.toggle();scale=1}.frame(minHeight:44)
+      }
       if !full {
         Button(action: expand) {
           Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
@@ -164,6 +172,7 @@ struct NativeViewer: View {
   func stop() {
     player?.pause()
     player = nil
+    stream?.cancelAll();stream=nil
     action?.cancel()
     action = nil
     progress = 0
@@ -171,24 +180,18 @@ struct NativeViewer: View {
   }
   func play() {
     guard action == nil else { return }
-    if let movie {
-      player = AVPlayer(url: movie)
-      player?.play()
-      return
-    }
-    if hidden { hidden = false }
-    label = "正在下载并校验视频…"
-    progress = 0
-    action = Task {
-      do {
-        let url = try await session.local(item.live ? item.motion : item.path) { progress = $0 }
-        try Task.checkCancellation()
-        movie = url
-        label = ""
-        player = AVPlayer(url: url)
-        player?.play()
-      } catch { if !Task.isCancelled { label = error.localizedDescription } }
-      if !Task.isCancelled { action = nil }
+    if item.video {mode.hidden=false}
+    label="正在连接视频…"
+    action=Task {
+     do{
+      let path=item.live ? item.motion:item.path
+      let info=try JSONDecoder().decode(StreamInfo.self,from:await session.data(.info,path))
+      guard info.bytes>0, info.version.count==64,info.version.allSatisfy({$0.isHexDigit}) else {throw GalleryFault.media}
+      try Task.checkCancellation()
+      let loader=GalleryStream(session:session,path:path,info:info);stream=loader
+      let p=loader.makePlayer();player=p;label="";p.play()
+     } catch {if !Task.isCancelled { label="播放失败，请检查飞牛端是否已更新。";mode.hidden=false }}
+     if !Task.isCancelled{action=nil}
     }
   }
   func download(_ save: Bool) {

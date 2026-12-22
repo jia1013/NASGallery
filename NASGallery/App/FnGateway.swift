@@ -9,6 +9,7 @@ struct FnGateway: View {
   @State private var confirm = false
   @State private var expanded = false
   @State private var settings = false
+  @AppStorage("nas.dual.preview") private var sidePreview=false
   var body: some View {
     ZStack {
       if let web = session.web {
@@ -41,13 +42,15 @@ struct FnGateway: View {
             Button("切换服务器") { session.disconnect(false) }
             Button("忘记此设备登录", role: .destructive) { session.disconnect(true) }
           }
+          Toggle("展开时先分栏预览",isOn:$sidePreview)
+          Text("账号模式仅浏览和下载，备份仍使用 SMB。")
           ImportLiveSection()
         }.navigationTitle("图库设置").toolbar { Button("完成") { settings = false } }
       }
     }
-    .fullScreenCover(isPresented: $expanded) {
+    .fullScreenCover(isPresented: $expanded,onDismiss:{if !sidePreview{session.selected=nil}}) {
       if session.connected, let current = session.selected {
-        NativeViewer(session: session, item: current, full: true, expand: { expanded = false }).id(
+        NativeViewer(session: session, item: current, full: true, expand: { if !sidePreview {session.selected=nil}; expanded = false }).id(
           current.id
         ).background(Color.black.ignoresSafeArea()).statusBarHidden(true)
       }
@@ -105,12 +108,12 @@ struct FnGateway: View {
   }
   var gallery: some View {
     GeometryReader { geo in
-      let wide = Layout.split(geo.size.width)
+      let wide = sidePreview && Layout.split(geo.size.width)
       HStack(spacing: 0) {
-        if wide || session.selected == nil {
+        if wide || session.selected == nil || expanded {
           browser.frame(width: wide && session.selected != nil ? geo.size.width * 0.41 : nil)
         }
-        if let item = session.selected {
+        if !expanded, let item = session.selected {
           NativeViewer(session: session, item: item, full: false, expand: { expanded = true }).id(
             item.id)
         }
@@ -139,6 +142,7 @@ struct FnGateway: View {
                     Task { await session.load(item.path, 0) }
                   } else {
                     session.selected = item
+                    if !sidePreview {expanded=true}
                   }
                 } label: {
                   NativeTile(session: session, item: item).aspectRatio(1, contentMode: .fit)

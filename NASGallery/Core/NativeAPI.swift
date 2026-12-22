@@ -29,7 +29,7 @@ enum GalleryFault: String, LocalizedError {
   var errorDescription: String? { rawValue }
 }
 enum NativeAPI {
-  enum Request: String { case list, small, large, original, digest }
+  enum Request: String { case list, small, large, original, digest, info }
   static func same(_ base: URL, _ url: URL) -> Bool {
     func port(_ u: URL) -> Int { u.port ?? (u.scheme == "https" ? 443 : 80) }
     return url.user == nil && url.password == nil && base.scheme == url.scheme
@@ -52,6 +52,7 @@ enum NativeAPI {
     case .list: q.append(.init(name: "start", value: String(offset)))
     case .large, .small: q.append(.init(name: "preview", value: op.rawValue))
     case .original: q.append(.init(name: "download", value: "1"))
+    case .info: q.append(.init(name:"info",value:"1"))
     case .digest: q.append(.init(name: "digest", value: "1"))
     }
     u.queryItems = q
@@ -95,4 +96,10 @@ enum NativeAPI {
     if(!count||(offset>=0&&count!==size))return 'verify';return 'ok:'+btoa(txt);
     }finally{clearTimeout(timer)}
     """#
+}
+struct DisplayMode {
+ var hidden=true
+ var fill=true
+ mutating func tap(){hidden.toggle()}
+ static func chunk(_ offset:Int,_ end:Int)->Int{offset>=0 && end>offset ? min(262144,end-offset):0}
 }

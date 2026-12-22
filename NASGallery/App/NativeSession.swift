@@ -14,8 +14,8 @@ import WebKit
   @Published var rows = [RemoteItem]()
   @Published var next: Int?
   @Published var selected: RemoteItem?
-  private var root: URL?
-  private var generation = UUID()
+  private(set) var root: URL?
+  private(set) var generation = UUID()
   private var ready = false
   private var storeID: UUID?
   private let memory = NSCache<NSString, UIImage>()
@@ -160,15 +160,16 @@ import WebKit
   }
   func data(
     _ kind: NativeAPI.Request, _ path: String, start: Int = 0, offset: Int = -1, size: Int = 0,
-    total: Int = 0
+    total: Int = 0, version:String?=nil
   ) async throws -> Data {
     try Task.checkCancellation()
     guard let view = web, let root, let u = view.url, NativeAPI.same(root, u) else {
       throw GalleryFault.login
     }
     let args: [String: Any] = [
-      "path": try NativeAPI.route(kind, path, start), "offset": offset, "size": size,
-      "total": total, "want": kind == .list || kind == .digest ? "application/json" : "image/jpeg",
+      "path": (try NativeAPI.route(kind, path, start)) + (version.map { "&version=" + $0 } ?? ""),
+      "offset": offset, "size": size, "total": total,
+      "want": kind == .list || kind == .digest || kind == .info ? "application/json" : "image/jpeg",
     ]
     let response: String = try await withCheckedThrowingContinuation { c in
       view.callAsyncJavaScript(NativeAPI.fetchScript, arguments: args, in: nil, in: .defaultClient)
@@ -189,6 +190,11 @@ import WebKit
     guard view === web, let end = view.url, NativeAPI.same(root, end) else {
       throw GalleryFault.unsafe
     }
+    if reply.hasPrefix("error:") {
+      if reply == "error:401" || reply == "error:403" { throw GalleryFault.login }
+      if reply == "error:409" { throw AuditFailure.mismatch }
+      throw GalleryFault.server
+    }
     if reply == "login" {
       if connected {
         disconnect(false)
@@ -202,15 +208,12 @@ import WebKit
     }
     return bytes
   }
-  func image(_ entry: RemoteItem, large: Bool) async throws -> UIImage {
-    let key = entry.path as NSString
-    if !large, let saved = memory.object(forKey: key) { return saved }
-    let bytes = try await data(large ? .large : .small, entry.path)
-    guard let img = UIImage(data: bytes) else { throw GalleryFault.media }
-    if !large {
-      memory.setObject(img, forKey: key, cost: Int(img.size.width * img.size.height) * 4)
-    }
-    return img
+  func image(_ entry:RemoteItem,large:Bool)async throws->UIImage{
+    let epoch = generation
+    let bytes=try await data(large ? .large:.small,entry.path)
+    guard epoch == generation else { throw GalleryFault.login }
+    guard let image=UIImage(data:bytes) else {throw GalleryFault.media}
+    return image
   }
   struct Fingerprint: Decodable {
     let bytes: Int

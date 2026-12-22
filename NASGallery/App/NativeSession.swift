@@ -10,6 +10,8 @@ import WebKit
   @Published var connecting = false
   @Published var message = ""
   @Published var listing = false
+  @Published private(set) var appending = false
+  @Published private(set) var pageFailed = false
   @Published var folder = ""
   @Published var rows = [RemoteItem]()
   @Published var next: Int?
@@ -62,6 +64,8 @@ import WebKit
     ready = false
     connecting = false
     listing = false
+    appending = false
+    pageFailed = false
     message = ""
     selected = nil
     next = nil
@@ -128,16 +132,35 @@ import WebKit
     }
     await load("", 0)
   }
+  private var listingID = UUID()
+  var pageRequest: GalleryPaging? {
+    guard connected, !listing, !pageFailed, let next else { return nil }
+    return GalleryPaging(folder: folder, offset: next)
+  }
+  func appendPage(_ page: GalleryPaging, retry: Bool = false) async {
+    guard connected, page.accepts(folder, next: next, busy: listing,
+                                  failed: pageFailed && !retry) else { return }
+    await load(page.folder, page.offset)
+  }
   func load(_ path: String, _ offset: Int) async {
+    if offset == 0 && appending {
+      // Explicit navigation wins over an outstanding automatic page.
+      listingID = UUID()
+      listing = false
+    }
     guard !listing, let view = web else { return }
+    let request = UUID()
+    listingID = request
+    appending = offset > 0
     listing = true
-    message = "核对图库权限…"
+    pageFailed = false
+    message = appending ? "" : "核对图库权限…"
     let gen = generation
-    defer { if gen == generation { listing = false } }
+    defer { if gen == generation && request == listingID { listing = false; appending = false } }
     do {
       let bytes = try await data(.list, path, start: offset)
       let page = try NativeAPI.decode(bytes, folder: path, offset: offset)
-      guard view === web, gen == generation else { return }
+      guard view === web, gen == generation, request == listingID else { return }
       if offset == 0 {
         rows = page.rows
         selected = nil
@@ -152,7 +175,8 @@ import WebKit
       login = false
       message = ""
     } catch {
-      if gen == generation {
+      if gen == generation && request == listingID {
+        if offset > 0 { pageFailed = !Task.isCancelled; return }
         message =
           (error as? GalleryFault)?.localizedDescription ?? GalleryFault.server.localizedDescription
       }
@@ -220,7 +244,38 @@ import WebKit
     guard connected, rows.contains(entry) else { return nil }
     return memory.object(forKey: previewKey(entry, true)) ?? memory.object(forKey: previewKey(entry, false))
   }
+  private var posterSlots = PosterSlots()
+  private var waitingPosters: [CheckedContinuation<Void, Never>] = []
+  private func releasePoster() {
+    if waitingPosters.isEmpty { posterSlots.release() }
+    else { waitingPosters.removeFirst().resume() }
+  }
+  private func videoPoster(_ entry: RemoteItem, large: Bool) async throws -> UIImage {
+    let epoch = previewEpoch, gen = generation
+    if !large {
+      try await Task.sleep(for: .milliseconds(140))
+      if !posterSlots.reserve() {
+        await withCheckedContinuation { waitingPosters.append($0) }
+      }
+    }
+    defer { if !large { releasePoster() } }
+    try Task.checkCancellation()
+    guard connected, epoch == previewEpoch, gen == generation else { throw CancellationError() }
+    let info = try JSONDecoder().decode(StreamInfo.self, from: await data(.info, entry.path))
+    guard info.valid, connected, epoch == previewEpoch, gen == generation else { throw GalleryFault.media }
+    let key = info.cacheKey(entry.path, large: large) as NSString
+    if let cached = memory.object(forKey: key) { return cached }
+    let stream = GalleryStream(session: self, path: entry.path, info: info)
+    let image = try await stream.poster(large: large)
+    try Task.checkCancellation()
+    guard connected, gen == generation, epoch == previewEpoch else { throw CancellationError() }
+    let cost = Int(image.size.width * image.size.height) * 4
+    memory.setObject(image, forKey: key, cost: cost)
+    if !large { memory.setObject(image, forKey: previewKey(entry, false), cost: cost) }
+    return image
+  }
   func image(_ entry: RemoteItem, large: Bool) async throws -> UIImage {
+    if entry.video { return try await videoPoster(entry, large: large) }
     let epoch = previewEpoch, gen = generation
     let key = previewKey(entry, large)
     guard connected else { throw GalleryFault.login }

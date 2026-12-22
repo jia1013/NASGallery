@@ -39,13 +39,9 @@ struct NativeViewer: View {
                 width: g.size.width, height: g.size.height
               ).clipped()
             } else if loading {
-              ProgressView().tint(.white)
+              if !item.video { ProgressView().tint(.white) }
             } else if item.video {
-              Button {
-                play()
-              } label: {
-                Label("播放视频", systemImage: "play.circle.fill")
-              }.disabled(action != nil)
+              Text("暂无封面").font(.caption).foregroundStyle(.secondary).offset(y: 54)
             } else {
               Image(systemName: "photo")
             }
@@ -85,6 +81,14 @@ struct NativeViewer: View {
                   stop()
                 }
               })
+            .overlay {
+              if item.video && player == nil && action == nil {
+                Button { play() } label: {
+                  Image(systemName: "play.fill").font(.title2).frame(width: 60, height: 60)
+                    .galleryGlass()
+                }.buttonStyle(.plain).accessibilityLabel("播放视频")
+              }
+            }
         }
         if !label.isEmpty { Text(label).font(.caption).lineLimit(3).padding(.horizontal) }
         if action != nil { ProgressView(value: progress).padding(8) }
@@ -99,7 +103,11 @@ struct NativeViewer: View {
     .foregroundStyle(.white).tint(.white)
       .task(id: item) {
         defer { loading = false }
-        if !item.video {
+        if item.video {
+          if let cover = try? await session.image(item, large: true), !Task.isCancelled {
+            photo = cover
+          }
+        } else {
           photo=nil
           do {
             photo = try await session.image(item, large: true)
@@ -202,7 +210,7 @@ struct NativeViewer: View {
      do{
       let path=item.live ? item.motion:item.path
       let info=try JSONDecoder().decode(StreamInfo.self,from:await session.data(.info,path))
-      guard info.bytes>0, info.version.count==64,info.version.allSatisfy({$0.isHexDigit}) else {throw GalleryFault.media}
+      guard info.valid else {throw GalleryFault.media}
       try Task.checkCancellation()
       let loader=GalleryStream(session:session,path:path,info:info);stream=loader
       let p=loader.makePlayer();player=p;label="";p.play()

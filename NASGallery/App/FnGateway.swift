@@ -8,6 +8,7 @@ struct FnGateway: View {
   @State private var input = ""
   @State private var confirm = false
   @State private var expanded = false
+  @State private var nearEnd = false
   @State private var returnToGrid = false
   @State private var settings = false
   @AppStorage("nas.dual.preview") private var sidePreview=false
@@ -132,7 +133,7 @@ struct FnGateway: View {
               Spacer()
               Text("\(session.rows.count) 项")
             }.font(.caption).foregroundStyle(.secondary).id("top")
-            if session.listing { ProgressView() }
+            if session.listing && !session.appending { ProgressView() }
             if !session.message.isEmpty { Text(session.message).font(.footnote) }
             if session.rows.isEmpty && !session.listing {
               ContentUnavailableView("这里还没有照片", systemImage: "photo.stack")
@@ -158,13 +159,29 @@ struct FnGateway: View {
               }
             }
             if let next = session.next {
-              Button("加载更多") { Task { await session.load(session.folder, next) } }.frame(
-                maxWidth: .infinity, minHeight: 48)
+              let ticket = GalleryPaging(folder: session.folder, offset: next)
+              Group {
+                if session.pageFailed {
+                  Button("加载失败，轻点重试") { Task { await session.appendPage(ticket, retry: true) } }
+                } else if session.appending {
+                  ProgressView("正在加载…").controlSize(.small)
+                } else { Color.clear }
+              }.frame(maxWidth: .infinity).frame(height: 44)
             }
-          }.padding(.horizontal, 10).disabled(session.listing)
-        }.onChange(of: session.folder) { _, _ in proxy.scrollTo("top", anchor: .top) }.refreshable {
-          await session.load(session.folder, 0)
+          }.padding(.horizontal, 10)
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+          geometry.containerSize.height > 0 && geometry.contentSize.height > 0 &&
+            GalleryPaging.nearEnd(remaining: geometry.contentSize.height - geometry.visibleRect.maxY)
+        } action: { _, close in nearEnd = close }
+        .task(id: nearEnd && !expanded ? session.pageRequest : nil) {
+          guard nearEnd, !expanded, let page = session.pageRequest else { return }
+          do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+          guard nearEnd, !expanded, !Task.isCancelled else { return }
+          Task { await session.appendPage(page) }
+        }
+        .onChange(of: session.folder) { _, _ in proxy.scrollTo("top", anchor: .top) }
+        .refreshable { await session.load(session.folder, 0) }
       }.navigationTitle(
         session.folder.isEmpty ? "nas图库" : (session.folder as NSString).lastPathComponent
       ).navigationBarTitleDisplayMode(.inline)
@@ -199,7 +216,7 @@ struct NativeTile: View {
     GeometryReader { g in
       ZStack {
         Color.secondary.opacity(0.12)
-        if item.folder || item.video {
+        if item.folder || (item.video && failed) {
           VStack {
             Image(systemName: item.folder ? "folder.fill" : "play.circle").font(.title2)
               .foregroundStyle(Color.accentColor)
@@ -214,7 +231,13 @@ struct NativeTile: View {
         } else {
           ProgressView()
         }
-      }.frame(width: g.size.width, height: g.size.height).overlay(alignment: .topLeading) {
+      }.frame(width: g.size.width, height: g.size.height)
+      .overlay(alignment: .bottomLeading) {
+        if item.video && photo != nil {
+          Image(systemName: "play.fill").font(.caption2.bold()).foregroundStyle(.white)
+            .frame(width: 24, height: 24).background(.black.opacity(0.52), in: Circle()).padding(5)
+        }
+      }.overlay(alignment: .topLeading) {
         if !item.state.isEmpty {
           Text(item.live ? "◎ LIVE" : "配对待核对").font(.caption2.bold()).padding(4).background(
             .black.opacity(0.65), in: Capsule()
@@ -223,7 +246,7 @@ struct NativeTile: View {
       }
     }.task(id: session.previewEpoch.uuidString + item.path) {
       failed = false; photo = nil
-      guard !item.folder && !item.video else { return }
+      guard !item.folder else { return }
       do { photo = try await session.image(item, large: false) } catch {
         if !Task.isCancelled { failed = true }
       }

@@ -362,7 +362,7 @@ struct Gallery: View {
         Toggle("允许蜂窝网络备份", isOn: $cellular)
       } footer: { Text("默认仅在非计费 Wi-Fi 下备份。iCloud 原件下载由系统控制。") }
       storageControls
-      Section { Text("nas图库 · 0.11.0 (12)").font(.caption).foregroundStyle(.secondary) }
+      Section { Text("nas图库 · 0.11.1 (13)").font(.caption).foregroundStyle(.secondary) }
     }.navigationTitle("备份")
   }
   private var smbForm: some View {

@@ -3,6 +3,19 @@ import XCTest
 @testable import LumiDuo
 
 final class GatewayTests: XCTestCase {
+  func testLAN() {
+    for host in ["192.168.1.2", "10.1.1.1", "172.16.0.1", "172.31.2.3"] {
+      let url = "http://\(host):5666"
+      XCTAssertEqual(GatewayAddress.home(url)?.absoluteString, url + "/")
+      XCTAssertEqual(GatewayAddress.gallery(url)?.absoluteString, url + "/app/nasgallery")
+    }
+    for host in [
+      "172.15.0.1", "172.32.0.1", "192.169.1.2", "192.168.001.2", "192.168.1.256",
+      "192.168.1.2.evil.org",
+    ] {
+      XCTAssertNil(GatewayAddress.gallery("http://\(host):5666"))
+    }
+  }
   func testTailnetOnly() {
     for host in ["100.64.0.1", "100.127.255.254"] {
       XCTAssertEqual(

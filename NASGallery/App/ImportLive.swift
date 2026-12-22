@@ -58,7 +58,7 @@ struct ImportLiveSection: View {
     }
   }
 }
-private actor LiveReader {
+actor LiveReader {
   enum Fault: LocalizedError {
     case invalid, permissions
     var errorDescription: String? { self == .invalid ? "无法确认静态原图和 MOV 的实况配对，未导入。" : "需要添加照片权限。" }

@@ -204,7 +204,7 @@ struct Gallery: View {
   @State private var picks = [PhotosPickerItem]()
   @State private var busy = false
   @State private var status = ""
-  @State private var tab = 0
+  @State private var tab = 2
   @State private var dense = false
   @State private var done = 0
   @State private var total = 0
@@ -238,7 +238,7 @@ struct Gallery: View {
   }
   var screens: some View {
     TabView(selection: $tab) {
-      FnGateway().tabItem { Label("飞牛", systemImage: "person.crop.circle") }.tag(2)
+      FnGateway().tabItem { Label("图库", systemImage: "photo.stack") }.tag(2)
       GeometryReader { g in
         let wide = Layout.split(g.size.width)
         HStack(spacing: 0) {
@@ -304,7 +304,7 @@ struct Gallery: View {
             }.foregroundStyle(.white).background(Color.black)
           }
         }
-      }.tabItem { Label("照片", systemImage: "photo.on.rectangle") }.tag(0)
+      }.tabItem { Label("文件夹", systemImage: "folder") }.tag(0)
       NavigationStack {
         Form {
           Section {

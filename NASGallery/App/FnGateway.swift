@@ -4,6 +4,7 @@ struct FnGateway: View {
   @ObservedObject var session: NativeSession
   @AppStorage("gallery.trusted.origin") private var remote = ""
   @AppStorage("gallery.trusted.homeLAN") private var lan = ""
+  @AppStorage("gallery.wall.resume") private var resume = true
   @State private var local = true
   @State private var input = ""
   @State private var confirm = false
@@ -19,17 +20,28 @@ struct FnGateway: View {
           .allowsHitTesting(session.login).accessibilityHidden(!session.login)
           .safeAreaInset(edge: .top) { if session.login { loginBar } }
       }
+      if session.resuming {
+        ZStack {
+          Color(uiColor: .systemBackground).ignoresSafeArea()
+          VStack(spacing: 14) {
+            ProgressView("正在打开照片…")
+            Button("取消连接") { session.disconnect(false) }.font(.callout)
+          }
+        }
+      }
       if session.connected {
         gallery.background(Color(uiColor: .systemBackground))
       } else if !session.login {
         setup
       }
     }.onAppear {
+      session.resumeOnce(lan: lan, remote: remote)
       if input.isEmpty {
         input = lan.isEmpty ? remote : lan
         local = !lan.isEmpty || remote.isEmpty
       }
     }
+    .onChange(of: session.selected) { _, item in if item == nil { expanded = false } }
     .onChange(of: session.connected) { _, v in
       if !v {
         expanded = false
@@ -45,6 +57,7 @@ struct FnGateway: View {
             Button("切换服务器") { session.disconnect(false) }
             Button("忘记此设备登录", role: .destructive) { session.disconnect(true) }
           }
+          Toggle("启动时连接上次使用的飞牛", isOn: $resume)
           Toggle("展开时先分栏预览",isOn:$sidePreview)
           NavigationLink("账号备份 · 手动选择原件") { AccountBackup(session: session) }
           ImportLiveSection()
@@ -70,6 +83,7 @@ struct FnGateway: View {
             .onChange(of: local) { _, v in input = v ? lan : remote }
           TextField("http://内网IP:5666 或 https://域名", text: $input).keyboardType(.URL)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
+          Toggle("启动时连接上次使用的飞牛", isOn: $resume)
           Button("连接飞牛图库") { confirm = true }.disabled(GatewayAddress.home(input) == nil)
           if !session.message.isEmpty {
             Text(session.message).font(.footnote).foregroundStyle(.secondary)
@@ -77,7 +91,7 @@ struct FnGateway: View {
         } header: {
           Text("飞牛账号")
         } footer: {
-          Text("首次请在应用内的飞牛官方页面登录。登录后点「进入图库」。仅支持授权给 nas图库 的目录，不自动切换服务器。")
+          Text("首次请在飞牛官方页面登录。会话有效时直接打开照片墙；不会自动切换服务器。")
         }
         ImportLiveSection()
         Section { Text("登录后，点云朵「备份」可直接选原件上传，无需连接 SMB。") }
@@ -93,7 +107,7 @@ struct FnGateway: View {
       Text(
         input
           + (GatewayAddress.home(input)?.scheme == "http"
-            ? "\nHTTP 不验证服务器身份，请仅在可信家庭网络或经确认的 Tailscale 连接中登录。" : ""))
+            ? "\nHTTP 不加密且不验证服务器身份。仅在可信网络使用；开启自动连接后，启动时会访问此地址。" : ""))
     }
   }
   var loginBar: some View {
@@ -123,52 +137,72 @@ struct FnGateway: View {
       }
     }
   }
+  private func tile(_ item: RemoteItem, wide: Bool) -> some View {
+    Button {
+      session.selected = item
+      if !wide { returnToGrid = true; expanded = true }
+    } label: {
+      NativeTile(session: session, item: item).aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay {
+          if session.selected == item {
+            RoundedRectangle(cornerRadius: 4).strokeBorder(Color.accentColor, lineWidth: 3)
+          }
+        }
+    }.buttonStyle(.plain).accessibilityLabel(item.name)
+  }
+  private var wallStatus: some View {
+    VStack(spacing: 10) {
+      if let count = session.indexing {
+        ProgressView()
+        Text("正在整理时间轴 · 已找到 \(count) 项").font(.subheadline)
+        Text("首次整理可能需要一点时间").font(.caption).foregroundStyle(.secondary)
+      } else if session.listing && !session.appending {
+        ProgressView("正在打开照片墙…")
+      } else if session.firstPageFailed {
+        Text(session.message).font(.callout)
+        Button("刷新时间轴") { Task { await session.loadWall(reload: true) } }
+      } else if session.rows.isEmpty {
+        ContentUnavailableView("还没有照片", systemImage: "photo.on.rectangle.angled",
+          description: Text("检查飞牛照片目录授权，或下拉刷新。"))
+      }
+    }.multilineTextAlignment(.center).padding(.horizontal)
+  }
+  @ViewBuilder private var more: some View {
+    if let next = session.next {
+      let ticket = GalleryPaging(folder: session.folder, offset: next)
+      Group {
+        if session.pageFailed {
+          Button("加载失败，轻点重试") { Task { await session.appendPage(ticket, retry: true) } }
+        } else if session.appending { ProgressView().controlSize(.small) }
+        else { Color.clear }
+      }.frame(maxWidth: .infinity).frame(height: 44)
+    }
+  }
   func browser(wide: Bool) -> some View {
     NavigationStack {
       ScrollViewReader { proxy in
         ScrollView {
-          VStack(alignment: .leading, spacing: 10) {
-            HStack {
-              Text(session.server).lineLimit(1)
-              Spacer()
-              Text("\(session.rows.count) 项")
-            }.font(.caption).foregroundStyle(.secondary).id("top")
-            if session.listing && !session.appending { ProgressView() }
-            if !session.message.isEmpty { Text(session.message).font(.footnote) }
-            if session.rows.isEmpty && !session.listing {
-              ContentUnavailableView("这里还没有照片", systemImage: "photo.stack")
-            }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 4)], spacing: 4) {
-              ForEach(session.rows) { item in
-                Button {
-                  if item.folder {
-                    Task { await session.load(item.path, 0) }
-                  } else {
-                    session.selected = item
-                    if !wide { returnToGrid = true; expanded = true }
-                  }
-                } label: {
-                  NativeTile(session: session, item: item).aspectRatio(1, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 8)).overlay {
-                      if session.selected == item {
-                        RoundedRectangle(cornerRadius: 8).strokeBorder(
-                          Color.accentColor, lineWidth: 3)
-                      }
-                    }
-                }.buttonStyle(.plain).accessibilityLabel(item.name)
+          VStack(spacing: 0) {
+            Color.clear.frame(height: 1).id("top")
+            if session.rows.isEmpty { wallStatus.padding(.top, 40) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 3)], spacing: 3,
+                      pinnedViews: [.sectionHeaders]) {
+              ForEach(session.wallDays) { day in
+                Section {
+                  ForEach(day.rows) { item in tile(item, wide: wide) }
+                } header: {
+                  HStack {
+                    Text(day.title).font(.headline)
+                    Spacer()
+                    Image(systemName: "calendar").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                  }.padding(.horizontal, 10).padding(.vertical, 9)
+                    .background(.regularMaterial).accessibilityAddTraits(.isHeader)
+                }
               }
-            }
-            if let next = session.next {
-              let ticket = GalleryPaging(folder: session.folder, offset: next)
-              Group {
-                if session.pageFailed {
-                  Button("加载失败，轻点重试") { Task { await session.appendPage(ticket, retry: true) } }
-                } else if session.appending {
-                  ProgressView("正在加载…").controlSize(.small)
-                } else { Color.clear }
-              }.frame(maxWidth: .infinity).frame(height: 44)
-            }
-          }.padding(.horizontal, 10)
+            }.padding(.horizontal, 3)
+            more
+          }
         }
         .onScrollGeometryChange(for: Bool.self) { geometry in
           geometry.containerSize.height > 0 && geometry.contentSize.height > 0 &&
@@ -181,19 +215,13 @@ struct FnGateway: View {
           Task { await session.appendPage(page) }
         }
         .onChange(of: session.folder) { _, _ in proxy.scrollTo("top", anchor: .top) }
-        .refreshable { await session.load(session.folder, 0) }
-      }.navigationTitle(
-        session.folder.isEmpty ? "nas图库" : (session.folder as NSString).lastPathComponent
-      ).navigationBarTitleDisplayMode(.inline)
+        .refreshable { await session.loadWall(reload: true) }
+      }.navigationTitle("照片")
+        .navigationBarTitleDisplayMode(.large)
         .toolbar {
           ToolbarItem(placement: .topBarLeading) {
-            if !session.folder.isEmpty {
-              Button {
-                let p = session.folder.split(separator: "/").dropLast().joined(separator: "/")
-                Task { await session.load(p, 0) }
-              } label: {
-                Image(systemName: "chevron.left")
-              }.accessibilityLabel("上一级")
+            if session.wallTotal > 0 {
+              Text("共 \(session.wallTotal) 项").font(.caption).foregroundStyle(.secondary)
             }
           }
           ToolbarItem(placement: .topBarTrailing) {

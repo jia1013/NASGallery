@@ -2,7 +2,9 @@ import Foundation
 
 struct RemoteItem: Decodable, Identifiable, Hashable {
   let name: String, path: String, folder: Bool, motion: String, state: String
+  var day: String? = nil
   enum CodingKeys: String, CodingKey {
+    case day = "Day"
     case name = "Name"
     case path = "Path"
     case folder = "Folder"
@@ -29,7 +31,7 @@ enum GalleryFault: String, LocalizedError {
   var errorDescription: String? { rawValue }
 }
 enum NativeAPI {
-  enum Request: String { case list, small, large, original, digest, info, audit }
+  enum Request: String { case list, small, large, original, digest, info, audit, timeline }
   static func same(_ base: URL, _ url: URL) -> Bool {
     func port(_ u: URL) -> Int { u.port ?? (u.scheme == "https" ? 443 : 80) }
     return url.user == nil && url.password == nil && base.scheme == url.scheme
@@ -42,6 +44,10 @@ enum NativeAPI {
       }
   }
   static func route(_ op: Request, _ path: String, _ offset: Int = 0) throws -> String {
+    if op == .timeline {
+      guard offset >= 0, offset <= 500000, (path.isEmpty && offset == 0) || WallPage.token(path) else { throw GalleryFault.unsafe }
+      return "/app/nasgallery/timeline?start=\(offset)" + (path.isEmpty ? "" : "&snapshot=" + path)
+    }
     if op == .audit { guard path.isEmpty && offset == 0 else {throw GalleryFault.unsafe}; return "/app/nasgallery/audit" }
     guard offset >= 0, valid(path) || (path.isEmpty && op == .list) else {
       throw GalleryFault.unsafe
@@ -50,7 +56,7 @@ enum NativeAPI {
     u.path = "/app/nasgallery/" + (op == .list ? "list" : "photo")
     var q = [URLQueryItem(name: "p", value: path)]
     switch op {
-    case .audit: throw GalleryFault.unsafe
+    case .audit, .timeline: throw GalleryFault.unsafe
     case .list: q.append(.init(name: "start", value: String(offset)))
     case .large, .small: q.append(.init(name: "preview", value: op.rawValue))
     case .original: q.append(.init(name: "download", value: "1"))
@@ -82,12 +88,13 @@ enum NativeAPI {
   // Runs in WebKit's isolated content world. No access to cookies, login fields or page JS.
   static let fetchScript = #"""
     const u=new URL(path,location.origin);
-    if(u.origin!==location.origin||!['/app/nasgallery/list','/app/nasgallery/photo','/app/nasgallery/audit'].includes(u.pathname))return 'unsafe';
+    if(u.origin!==location.origin||!['/app/nasgallery/list','/app/nasgallery/photo','/app/nasgallery/audit','/app/nasgallery/timeline'].includes(u.pathname))return 'unsafe';
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),60000);
     try {
     const headers=offset>=0?{Range:`bytes=${offset}-${offset+size-1}`} : {};
     const res=await fetch(u.href,{credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',headers,signal:controller.signal});
     const type=(res.headers.get('content-type')||'').toLowerCase();
+    if(res.status===409 && u.pathname==='/app/nasgallery/timeline')return 'expired';
     if([401,403].includes(res.status)||type.startsWith('text/'))return 'login';
     if(!res.ok)return 'media';
     if(offset>=0 && (res.status!==206||res.headers.get('content-range')!==`bytes ${offset}-${offset+size-1}/${total}`)){if(res.body)await res.body.cancel();return 'verify'}
@@ -101,7 +108,7 @@ enum NativeAPI {
 }
 struct DisplayMode {
  var hidden=true
- var fill=true
+ var fill=false
  mutating func tap(){hidden.toggle()}
  static func chunk(_ offset:Int,_ end:Int)->Int{offset>=0 && end>offset ? min(262144,end-offset):0}
 }

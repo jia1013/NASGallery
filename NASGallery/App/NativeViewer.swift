@@ -190,8 +190,20 @@ struct NativeViewer: View {
   }
   func step(_ delta: Int) {
     let items = session.pictures
-    guard let i = items.firstIndex(of: item), items.indices.contains(i + delta) else { return }
-    session.selected = items[i + delta]
+    guard let i = items.firstIndex(of: item) else { return }
+    if items.indices.contains(i + delta) {
+      session.selected = items[i + delta]
+      return
+    }
+    guard delta == 1, let next = session.next, !session.listing else { return }
+    let page = GalleryPaging(folder: session.folder, offset: next)
+    Task { @MainActor in
+      await session.appendPage(page, retry: true)
+      guard session.selected == item, session.folder == page.folder else { return }
+      let updated = session.pictures
+      if updated.indices.contains(i + 1) { session.selected = updated[i + 1] }
+      else if session.pageFailed { label = "加载失败，请再试一次"; mode.hidden = false }
+    }
   }
   func stop() {
     player?.pause()

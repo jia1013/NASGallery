@@ -210,6 +210,7 @@ struct Gallery: View {
   @State private var picks = [PhotosPickerItem]()
   @State private var busy = false
   @State private var status = ""
+  @AppStorage("gallery.showSMBTab") private var showSMBTab = false
   @State private var tab = 2
   @State private var dense = false
   @State private var done = 0
@@ -251,6 +252,7 @@ struct Gallery: View {
   var screens: some View {
     TabView(selection: $tab) {
       FnGateway(session: session).tabItem { Label("图库", systemImage: "photo.stack") }.tag(2)
+      if showSMBTab {
       GeometryReader { g in
         let wide = Layout.split(g.size.width)
         HStack(spacing: 0) {
@@ -317,6 +319,7 @@ struct Gallery: View {
           }
         }
       }.tabItem { Label("文件夹", systemImage: "folder") }.tag(0)
+      }
       NavigationStack {
         backupHome
       }.tabItem { Label("备份", systemImage: "icloud.and.arrow.up") }.tag(1)
@@ -362,7 +365,7 @@ struct Gallery: View {
         Toggle("允许蜂窝网络备份", isOn: $cellular)
       } footer: { Text("默认仅在非计费 Wi-Fi 下备份。iCloud 原件下载由系统控制。") }
       storageControls
-      Section { Text("nas图库 · 0.11.1 (13)").font(.caption).foregroundStyle(.secondary) }
+      Section { Text("nas图库 · 0.12.0 (14)").font(.caption).foregroundStyle(.secondary) }
     }.navigationTitle("备份")
   }
   private var smbForm: some View {
@@ -378,6 +381,7 @@ struct Gallery: View {
           } footer: {
             Text("先在系统「文件」中连接 SMB。请选择飞牛相册已索引的目录，避免误存到本机或 iCloud。")
           }
+          Section { Toggle("在主导航显示文件夹", isOn: $showSMBTab) }
           if let root { auditSettings(root) }
           preferences
           Section {

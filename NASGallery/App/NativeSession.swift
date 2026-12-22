@@ -12,7 +12,24 @@ import WebKit
   @Published var listing = false
   @Published private(set) var appending = false
   @Published private(set) var pageFailed = false
-  @Published var folder = ""
+  @Published private(set) var wallDays = [WallDay]()
+  @Published private(set) var wallTotal = 0
+  @Published private(set) var indexing: Int?
+  @Published private(set) var firstPageFailed = false
+  private var snapshot = ""
+  @Published private(set) var resuming = false
+  private var resumed = false
+  private let lastOrigin = "gallery.connected.wall.origin"
+  var folder: String { snapshot }
+  func resumeOnce(lan: String, remote: String) {
+    guard !resumed else { return }
+    resumed = true
+    guard web == nil, (UserDefaults.standard.object(forKey: "gallery.wall.resume") as? Bool) != false,
+      let previous = UserDefaults.standard.string(forKey: lastOrigin),
+      let url = WallStart.origin(previous, lan: lan, remote: remote) else { return }
+    start(url)
+    resuming = true
+  }
   @Published var rows = [RemoteItem]()
   @Published var next: Int?
   @Published var selected: RemoteItem?
@@ -24,7 +41,7 @@ import WebKit
   private(set) var scratch = FileManager.default.temporaryDirectory.appendingPathComponent(
     UUID().uuidString)
   var server: String { root?.host ?? "" }
-  var pictures: [RemoteItem] { rows.filter { !$0.folder } }
+  var pictures: [RemoteItem] { rows }
   func start(_ origin: URL) {
     disconnect(false)
     let key = "native.store." + keyFor(origin.absoluteString)
@@ -44,6 +61,9 @@ import WebKit
     view.load(URLRequest(url: origin))
   }
   func disconnect(_ forget: Bool) {
+    if forget || root != nil { UserDefaults.standard.removeObject(forKey: lastOrigin) }
+    wallDays = []; wallTotal = 0; snapshot = ""; indexing = nil; firstPageFailed = false
+    resuming = false
     generation = UUID()
     web?.stopLoading()
     web?.navigationDelegate = nil
@@ -70,7 +90,6 @@ import WebKit
     selected = nil
     next = nil
     rows = []
-    folder = ""
     clearPreviews()
     try? FileManager.default.removeItem(at: scratch)
     scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -85,6 +104,7 @@ import WebKit
       return
     }
     if frame.isMainFrame && !NativeAPI.same(root, url) {
+      resuming = false
       message = "登录页地址发生变化，请直接输入目标服务器的可信地址。"
       connecting = false
       decisionHandler(.cancel)
@@ -118,6 +138,7 @@ import WebKit
   func fail(_ view: WKWebView, _ error: Error) {
     if view === web && (error as NSError).code != NSURLErrorCancelled {
       connecting = false
+      resuming = false
       message = error.localizedDescription
     }
   }
@@ -130,7 +151,7 @@ import WebKit
       }
       return
     }
-    await load("", 0)
+    await loadWall()
   }
   private var listingID = UUID()
   var pageRequest: GalleryPaging? {
@@ -140,60 +161,86 @@ import WebKit
   func appendPage(_ page: GalleryPaging, retry: Bool = false) async {
     guard connected, page.accepts(folder, next: next, busy: listing,
                                   failed: pageFailed && !retry) else { return }
-    await load(page.folder, page.offset)
+    await loadWall(offset: page.offset)
   }
-  func load(_ path: String, _ offset: Int) async {
-    if offset == 0 && appending {
-      // Explicit navigation wins over an outstanding automatic page.
-      listingID = UUID()
-      listing = false
-    }
-    guard !listing, let view = web else { return }
-    let request = UUID()
+  private enum WallError: Error { case expired }
+  func loadWall(offset: Int = 0, reload: Bool = false) async {
+    guard let view = web, !listing || (offset == 0 && appending) else { return }
+    let request = UUID(), gen = generation
     listingID = request
     appending = offset > 0
     listing = true
     pageFailed = false
-    message = appending ? "" : "核对图库权限…"
-    let gen = generation
-    defer { if gen == generation && request == listingID { listing = false; appending = false } }
-    do {
-      let bytes = try await data(.list, path, start: offset)
-      let page = try NativeAPI.decode(bytes, folder: path, offset: offset)
-      guard view === web, gen == generation, request == listingID else { return }
-      if offset == 0 {
-        rows = page.rows
-        selected = nil
-        clearPreviews()
-      } else {
-        let known = Set(rows.map(\.id))
-        rows.append(contentsOf: page.rows.filter { !known.contains($0.id) })
-      }
-      folder = path
-      next = page.more ? page.next : nil
-      connected = true
-      login = false
-      message = ""
-    } catch {
+    firstPageFailed = false
+    message = ""
+    if offset == 0 {
+      rows = []; selected = nil; wallDays = []; wallTotal = 0
+      next = nil; snapshot = ""; clearPreviews()
+    }
+    defer {
       if gen == generation && request == listingID {
-        if offset > 0 { pageFailed = !Task.isCancelled; return }
-        message =
-          (error as? GalleryFault)?.localizedDescription ?? GalleryFault.server.localizedDescription
+        listing = false; appending = false; indexing = nil
+      }
+    }
+    do {
+      var cursor = snapshot
+      let deadline = Date().addingTimeInterval(960)
+      while true {
+        guard Date() < deadline else { throw GalleryFault.server }
+        try Task.checkCancellation()
+        guard gen == generation, request == listingID, view === web else { return }
+        let bytes = try await data(.timeline, cursor, start: offset, reload: reload && cursor.isEmpty)
+        guard gen == generation, request == listingID, view === web else { return }
+        let page = try WallPage.decode(bytes, start: offset, snapshot: cursor)
+        if !connected {
+          resuming = false; connected = true; login = false
+          if let root { UserDefaults.standard.set(root.absoluteString, forKey: lastOrigin) }
+        }
+        if let count = page.pending {
+          cursor = page.snapshot
+          indexing = count
+          try await Task.sleep(for: .milliseconds(850))
+          continue
+        }
+        guard rows.count == offset, offset == 0 || page.total == wallTotal,
+          (rows.last?.day ?? "9999-12-31") >= (page.rows.first?.day ?? "0000-00-00") else { throw GalleryFault.unsafe }
+        let known = Set(rows.map(\.path))
+        guard !page.rows.contains(where: { known.contains($0.path) }) else { throw GalleryFault.unsafe }
+        snapshot = page.snapshot
+        rows.append(contentsOf: page.rows)
+        WallDay.append(page.rows, to: &wallDays)
+        wallTotal = page.total
+        next = page.next
+        return
+      }
+    } catch {
+      guard gen == generation, request == listingID else { return }
+      resuming = false
+      if error is WallError {
+        rows = []; wallDays = []; selected = nil; wallTotal = 0; next = nil; snapshot = ""
+        clearPreviews(); firstPageFailed = true; message = "图库内容或权限已变化，请刷新。"
+      } else if offset > 0 { pageFailed = true }
+      else {
+        firstPageFailed = true
+        message = (error as? GalleryFault)?.localizedDescription ?? "暂时无法打开时间轴，请检查飞牛端版本或重新登录。"
       }
     }
   }
   func data(
     _ kind: NativeAPI.Request, _ path: String, start: Int = 0, offset: Int = -1, size: Int = 0,
-    total: Int = 0, version:String?=nil
+    total: Int = 0, version:String?=nil, reload: Bool = false
   ) async throws -> Data {
     try Task.checkCancellation()
     guard let view = web, let root, let u = view.url, NativeAPI.same(root, u) else {
       throw GalleryFault.login
     }
+    var route = try NativeAPI.route(kind, path, start)
+    if let version { route += "&version=" + version }
+    if kind == .timeline && reload { route += "&reload=1" }
     let args: [String: Any] = [
-      "path": (try NativeAPI.route(kind, path, start)) + (version.map { "&version=" + $0 } ?? ""),
+      "path": route,
       "offset": offset, "size": size, "total": total,
-      "want": kind == .list || kind == .digest || kind == .info || kind == .audit ? "application/json" : "image/jpeg",
+      "want": kind == .timeline || kind == .list || kind == .digest || kind == .info || kind == .audit ? "application/json" : "image/jpeg",
     ]
     let response: String = try await withCheckedThrowingContinuation { c in
       view.callAsyncJavaScript(NativeAPI.fetchScript, arguments: args, in: nil, in: .defaultClient)
@@ -214,6 +261,7 @@ import WebKit
     guard view === web, let end = view.url, NativeAPI.same(root, end) else {
       throw GalleryFault.unsafe
     }
+    if reply == "expired" { throw WallError.expired }
     if reply.hasPrefix("error:") {
       if reply == "error:401" || reply == "error:403" { throw GalleryFault.login }
       if reply == "error:409" { throw AuditFailure.mismatch }
